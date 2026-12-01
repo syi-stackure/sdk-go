@@ -79,7 +79,8 @@ type Session struct {
 
 type validated struct {
 	Session
-	EventsWaiting int `json:"events_waiting"`
+	EventsWaiting int  `json:"events_waiting"`
+	Renewed       bool `json:"renewed"`
 }
 
 type mcpSession struct {

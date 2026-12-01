@@ -31,6 +31,7 @@ jobs:
         with:
           go-version: stable
       - run: go build ./...
+      - run: go test -count=1 ./...
       - name: Source archive
         run: git archive --format=tar.gz -o "sdk-go-${{ steps.v.outputs.tag }}.tar.gz" HEAD
       - name: Attest provenance
