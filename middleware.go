@@ -28,13 +28,14 @@ func isHTTPS(r *http.Request) bool {
 }
 
 func Verify(r *http.Request) *VerifyResult {
-	return check(r, nil)
+	result, _ := check(r, nil)
+	return result
 }
 
-func check(r *http.Request, dev *devSignIn) *VerifyResult {
+func check(r *http.Request, dev *devSignIn) (*VerifyResult, bool) {
 	session, err := validate(sessionToken(r), r, dev)
 	if err != nil {
-		return &VerifyResult{Error: verifyFailed(err)}
+		return &VerifyResult{Error: verifyFailed(err)}, false
 	}
 
 	if !session.Authenticated || session.User == nil {
@@ -42,23 +43,27 @@ func check(r *http.Request, dev *devSignIn) *VerifyResult {
 			Code:      401,
 			Message:   "Valid authentication required",
 			SignInURL: session.SignInURL,
-		}}
+		}}, false
 	}
 
-	return &VerifyResult{Authenticated: true, User: session.User}
+	return &VerifyResult{Authenticated: true, User: session.User}, session.Renewed
 }
 
 func ValidateSession(r *http.Request) (*Session, error) {
-	return validate(sessionToken(r), r, nil)
+	v, err := validate(sessionToken(r), r, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &v.Session, nil
 }
 
-func validate(tok string, r *http.Request, dev *devSignIn) (*Session, error) {
+func validate(tok string, r *http.Request, dev *devSignIn) (*validated, error) {
 	v, err := validateToken(tok, r, dev)
 	if err != nil {
 		return nil, err
 	}
 	noteEvents(v.EventsWaiting)
-	return &v.Session, nil
+	return v, nil
 }
 
 func verifyFailed(err error) *VerifyError {
@@ -123,7 +128,7 @@ func adoptToken(w http.ResponseWriter, r *http.Request, form url.Values) bool {
 		return false
 	}
 
-	setCookie(w, r, sessionCookie, tok, sessionMaxAge)
+	setCookie(w, r, sessionCookie, tok, sessionCookieMaxAge)
 	http.Redirect(w, r, safePath(r.URL.RequestURI()), http.StatusSeeOther)
 	return true
 }
@@ -176,7 +181,7 @@ func redeemCode(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	}
 
-	setCookie(w, r, sessionCookie, tok, sessionMaxAge)
+	setCookie(w, r, sessionCookie, tok, sessionCookieMaxAge)
 	http.Redirect(w, r, safePath(r.URL.RequestURI()), http.StatusSeeOther)
 	return true
 }
@@ -206,7 +211,7 @@ func Auth() func(http.Handler) http.Handler {
 				verifier = newVerifier()
 				dev = newDevSignIn(r, verifier)
 			}
-			result := check(r, dev)
+			result, renewed := check(r, dev)
 
 			if !result.Authenticated && result.Error != nil {
 				if result.Error.Code == 401 && wantsHTML(r) && result.Error.SignInURL != "" {
@@ -221,6 +226,9 @@ func Auth() func(http.Handler) http.Handler {
 				return
 			}
 
+			if renewed {
+				setCookie(w, r, sessionCookie, sessionToken(r), sessionCookieMaxAge)
+			}
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userContextKey, result.User)))
 		})
 	}
