@@ -201,6 +201,9 @@
 //
 // # Releases
 //
-// Releases are cut from main automatically and versioned v1.YYYYMMDD.N. Each
-// one is signed with cosign and carries a GitHub build-provenance attestation.
+// Releases are tagged v1.YYYYMMDD.N from a clean checkout of main once every
+// check passes. Each tag is signed with Stackure's release key, and Go's
+// checksum database pins the module to it. Releases up to December 2, 2026
+// have a source archive signed with cosign and a GitHub build-provenance
+// attestation instead.
 package stackure
