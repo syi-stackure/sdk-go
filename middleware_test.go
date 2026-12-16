@@ -33,7 +33,7 @@ func authCookies(t *testing.T, body string) []*http.Cookie {
 	return rec.Result().Cookies()
 }
 
-const authenticated = `{"authenticated":true,"user":{"user_email":"a@b.co"}`
+const authenticated = `{"authenticated":true,"user":{"user_email":"user@example.com"}`
 
 func TestAuthRenewsSessionCookie(t *testing.T) {
 	cookies := authCookies(t, authenticated+`,"renewed":true}`)
