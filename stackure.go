@@ -12,22 +12,29 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
-var httpClient = &http.Client{
-	Timeout:       requestTimeout,
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+var httpClient atomic.Pointer[http.Client]
+
+func init() {
+	httpClient.Store(&http.Client{
+		Timeout:       requestTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	})
 }
 
-func newConnectionClient() *http.Client {
-	client := *httpClient
-	if shared, ok := http.DefaultTransport.(*http.Transport); ok {
-		transport := shared.Clone()
-		transport.DisableKeepAlives = true
-		client.Transport = transport
+func renewClient(old *http.Client) {
+	shared, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return
 	}
-	return &client
+	client := *old
+	client.Transport = shared.Clone()
+	if httpClient.CompareAndSwap(old, &client) && old.Transport != nil {
+		old.CloseIdleConnections()
+	}
 }
 
 type User struct {
@@ -135,7 +142,6 @@ func request(ctx context.Context, method, path string, o callOpts) (int, []byte,
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	deadline, _ := ctx.Deadline()
-	client := httpClient
 	fail := func(err error) (int, []byte, error) {
 		var netErr net.Error
 		if errors.Is(err, context.DeadlineExceeded) || ctx.Err() == context.DeadlineExceeded || (errors.As(err, &netErr) && netErr.Timeout()) {
@@ -176,6 +182,7 @@ func request(ctx context.Context, method, path string, o callOpts) (int, []byte,
 		for _, c := range o.cookies {
 			req.AddCookie(c)
 		}
+		client := httpClient.Load()
 		resp, err := client.Do(req)
 		var b []byte
 		if err == nil {
@@ -190,14 +197,17 @@ func request(ctx context.Context, method, path string, o callOpts) (int, []byte,
 				return resp.StatusCode, b, nil
 			}
 		}
-		hung := err != nil && tryCtx.Err() != nil
-		if !hasRetry || ctx.Err() != nil || (!hung && time.Until(deadline) <= retryDelay) {
+		hung := err != nil && tryCtx.Err() == context.DeadlineExceeded
+		retry := hasRetry && ctx.Err() == nil && (hung || time.Until(deadline) > retryDelay)
+		if hung || retry {
+			renewClient(client)
+		}
+		if !retry {
 			if err != nil {
 				return fail(err)
 			}
 			return resp.StatusCode, b, nil
 		}
-		client = newConnectionClient()
 		if hung {
 			continue
 		}

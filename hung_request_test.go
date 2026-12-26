@@ -86,13 +86,34 @@ func TestSessionCheckIsAnsweredOnNewConnectionWhenPooledOnesAreSilent(t *testing
 		}
 		_, _ = w.Write([]byte(authenticated + "}"))
 	})
-	if err := checkSession(t); err != nil {
-		t.Fatal(err)
+	hangOnce := func(call func()) {
+		connections.Clear()
+		silence.Store(false)
+		if err := checkSession(t); err != nil {
+			t.Fatal(err)
+		}
+		silence.Store(true)
+		call()
+		start := time.Now()
+		if err := checkSession(t); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := SendMagicLink("user@example.com"); err != nil {
+			t.Fatal(err)
+		}
+		if took := time.Since(start); took > requestTimeout/4 {
+			t.Fatalf("calls after the hung one took %s", took)
+		}
 	}
-	silence.Store(true)
-	if err := checkSession(t); err != nil {
-		t.Fatal(err)
-	}
+	hangOnce(func() {
+		if err := checkSession(t); err != nil {
+			t.Fatal(err)
+		}
+	})
+	hangOnce(func() {
+		_, err := SendMagicLink("user@example.com")
+		wantTimeout(t, err)
+	})
 }
 
 func TestSessionCheckNeverAnsweredTimesOut(t *testing.T) {
