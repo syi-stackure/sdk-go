@@ -16,7 +16,10 @@ import (
 	"time"
 )
 
-var httpClient atomic.Pointer[http.Client]
+var (
+	httpClient          atomic.Pointer[http.Client]
+	defaultTransport, _ = http.DefaultTransport.(*http.Transport)
+)
 
 func init() {
 	httpClient.Store(&http.Client{
@@ -25,16 +28,23 @@ func init() {
 	})
 }
 
-func renewClient(old *http.Client) {
+func renewClient(old *http.Client) *http.Client {
+	client := *old
 	shared, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
-		return
+		transport := &http.Transport{Proxy: http.ProxyFromEnvironment, ForceAttemptHTTP2: true}
+		if defaultTransport != nil {
+			transport = defaultTransport.Clone()
+		}
+		transport.DisableKeepAlives = true
+		client.Transport = transport
+		return &client
 	}
-	client := *old
 	client.Transport = shared.Clone()
 	if httpClient.CompareAndSwap(old, &client) && old.Transport != nil {
 		old.CloseIdleConnections()
 	}
+	return httpClient.Load()
 }
 
 type User struct {
@@ -149,6 +159,7 @@ func request(ctx context.Context, method, path string, o callOpts) (int, []byte,
 		}
 		return 0, nil, newErr("network", 0, fmt.Sprintf("network request failed: %v", err))
 	}
+	client := httpClient.Load()
 	for attempt := 0; ; attempt++ {
 		hasRetry := method == http.MethodGet && attempt < maxRetries
 		tryDeadline := deadline
@@ -182,7 +193,6 @@ func request(ctx context.Context, method, path string, o callOpts) (int, []byte,
 		for _, c := range o.cookies {
 			req.AddCookie(c)
 		}
-		client := httpClient.Load()
 		resp, err := client.Do(req)
 		var b []byte
 		if err == nil {
@@ -200,7 +210,7 @@ func request(ctx context.Context, method, path string, o callOpts) (int, []byte,
 		hung := err != nil && tryCtx.Err() == context.DeadlineExceeded
 		retry := hasRetry && ctx.Err() == nil && (hung || time.Until(deadline) > retryDelay)
 		if hung || retry {
-			renewClient(client)
+			client = renewClient(client)
 		}
 		if !retry {
 			if err != nil {

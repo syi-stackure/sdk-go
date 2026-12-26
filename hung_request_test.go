@@ -132,3 +132,37 @@ func TestMagicLinkNeverAnsweredIsSentOnce(t *testing.T) {
 		t.Fatalf("got %d requests, want 1", requests.Load())
 	}
 }
+
+type wrappedTransport struct{ http.RoundTripper }
+
+func TestSessionCheckIsAnsweredOnNewConnectionWhenAppWrapsDefaultTransport(t *testing.T) {
+	plain, client := http.DefaultTransport, httpClient.Load()
+	shared := *client
+	shared.Transport = nil
+	httpClient.Store(&shared)
+	http.DefaultTransport = wrappedTransport{plain}
+	t.Cleanup(func() {
+		http.DefaultTransport = plain
+		httpClient.Store(client)
+	})
+	var connections sync.Map
+	var silence atomic.Bool
+	answerWith(t, func(w http.ResponseWriter, r *http.Request, _ int32) {
+		if !silence.Load() {
+			connections.Store(r.RemoteAddr, true)
+		} else if _, silent := connections.Load(r.RemoteAddr); silent {
+			hang(r)
+			return
+		}
+		_, _ = w.Write([]byte(authenticated + "}"))
+	})
+	for range 2 {
+		if err := checkSession(t); err != nil {
+			t.Fatal(err)
+		}
+		silence.Store(true)
+	}
+	if httpClient.Load() != &shared {
+		t.Fatal("later calls no longer go through the app's transport")
+	}
+}

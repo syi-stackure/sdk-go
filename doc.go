@@ -190,6 +190,11 @@
 // deadline, even while reading the body, surfaces as a "timeout" error.
 // Redirects are not followed; a 3xx response surfaces as a "network" error.
 //
+// The SDK sends through http.DefaultTransport. After a call hangs or is
+// retried, it moves to its own copy with new connections. If the app replaced
+// http.DefaultTransport with its own http.RoundTripper, only the retry goes
+// around it, and later calls use it again.
+//
 // # Errors
 //
 // All errors returned from this package are *StackureError. Inspect the
