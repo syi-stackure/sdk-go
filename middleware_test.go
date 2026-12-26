@@ -9,12 +9,22 @@ import (
 
 const testToken = "11111111-1111-4111-8111-111111111111"
 
-var validateBody string
+var (
+	validateBody string
+	answer       http.HandlerFunc
+)
 
 func TestMain(m *testing.M) {
-	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	api := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if answer != nil {
+			answer(w, r)
+			return
+		}
 		_, _ = w.Write([]byte(validateBody))
 	}))
+	api.EnableHTTP2 = true
+	api.StartTLS()
+	http.DefaultTransport.(*http.Transport).TLSClientConfig = api.Client().Transport.(*http.Transport).TLSClientConfig
 	os.Setenv("STACKURE_BASE_URL", api.URL)
 	os.Setenv("STACKURE_APP_ID", testToken)
 	os.Setenv("STACKURE_APP_SECRET", "secret")

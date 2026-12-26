@@ -1,0 +1,113 @@
+package stackure
+
+import (
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func answerWith(t *testing.T, handler func(w http.ResponseWriter, r *http.Request, n int32)) *atomic.Int32 {
+	t.Helper()
+	var requests atomic.Int32
+	answer = func(w http.ResponseWriter, r *http.Request) { handler(w, r, requests.Add(1)) }
+	t.Cleanup(func() { answer = nil })
+	return &requests
+}
+
+func hang(r *http.Request) { <-r.Context().Done() }
+
+func checkSession(t *testing.T) error {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, "https://app.example.com/", nil)
+	req.AddCookie(&http.Cookie{Name: sessionCookie, Value: testToken})
+	start := time.Now()
+	session, err := ValidateSession(req)
+	if took := time.Since(start); took > requestTimeout+300*time.Millisecond {
+		t.Fatalf("took %s", took)
+	}
+	if err == nil && !session.Authenticated {
+		t.Fatalf("got %+v, want authenticated", session)
+	}
+	return err
+}
+
+func wantTimeout(t *testing.T, err error) {
+	t.Helper()
+	var se *StackureError
+	if !errors.As(err, &se) || se.Code != "timeout" {
+		t.Fatalf("got error %v, want a timeout", err)
+	}
+}
+
+func TestSessionCheckIsAnsweredBySecondTryWhenFirstHangs(t *testing.T) {
+	requests := answerWith(t, func(w http.ResponseWriter, r *http.Request, n int32) {
+		if n == 1 {
+			hang(r)
+			return
+		}
+		_, _ = w.Write([]byte(authenticated + "}"))
+	})
+	if err := checkSession(t); err != nil || requests.Load() != 2 {
+		t.Fatalf("got error %v after %d requests, want an answer after 2", err, requests.Load())
+	}
+}
+
+func TestSessionCheckIsAnsweredBySecondTryWhenFirstBodyNeverEnds(t *testing.T) {
+	answerWith(t, func(w http.ResponseWriter, r *http.Request, n int32) {
+		if n == 1 {
+			_, _ = w.Write([]byte("{"))
+			w.(http.Flusher).Flush()
+			hang(r)
+			return
+		}
+		_, _ = w.Write([]byte(authenticated + "}"))
+	})
+	if err := checkSession(t); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSessionCheckIsAnsweredOnNewConnectionWhenPooledOnesAreSilent(t *testing.T) {
+	var connections sync.Map
+	var silence atomic.Bool
+	answerWith(t, func(w http.ResponseWriter, r *http.Request, _ int32) {
+		if r.ProtoMajor != 2 {
+			t.Errorf("got %s, want HTTP/2", r.Proto)
+		}
+		if !silence.Load() {
+			connections.Store(r.RemoteAddr, true)
+		} else if _, silent := connections.Load(r.RemoteAddr); silent {
+			hang(r)
+			return
+		}
+		_, _ = w.Write([]byte(authenticated + "}"))
+	})
+	if err := checkSession(t); err != nil {
+		t.Fatal(err)
+	}
+	silence.Store(true)
+	if err := checkSession(t); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSessionCheckNeverAnsweredTimesOut(t *testing.T) {
+	requests := answerWith(t, func(_ http.ResponseWriter, r *http.Request, _ int32) { hang(r) })
+	wantTimeout(t, checkSession(t))
+	if requests.Load() != 2 {
+		t.Fatalf("got %d requests, want 2", requests.Load())
+	}
+}
+
+func TestMagicLinkNeverAnsweredIsSentOnce(t *testing.T) {
+	requests := answerWith(t, func(_ http.ResponseWriter, r *http.Request, _ int32) { hang(r) })
+	_, err := SendMagicLink("user@example.com")
+	wantTimeout(t, err)
+	if requests.Load() != 1 {
+		t.Fatalf("got %d requests, want 1", requests.Load())
+	}
+}

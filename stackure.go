@@ -20,6 +20,16 @@ var httpClient = &http.Client{
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
+func newConnectionClient() *http.Client {
+	client := *httpClient
+	if shared, ok := http.DefaultTransport.(*http.Transport); ok {
+		transport := shared.Clone()
+		transport.DisableKeepAlives = true
+		client.Transport = transport
+	}
+	return &client
+}
+
 type User struct {
 	UserID         string `json:"user_id"`
 	AccountID      string `json:"account_id"`
@@ -112,7 +122,6 @@ func request(ctx context.Context, method, path string, o callOpts) (int, []byte,
 	if err != nil && o.bearer == "" {
 		return 0, nil, err
 	}
-	retry := method == http.MethodGet
 	fullURL := base + path
 	if len(o.query) > 0 {
 		fullURL += "?" + o.query.Encode()
@@ -123,9 +132,10 @@ func request(ctx context.Context, method, path string, o callOpts) (int, []byte,
 			return 0, nil, newErr("network", 0, fmt.Sprintf("failed to marshal request body: %v", err))
 		}
 	}
-	deadline := time.Now().Add(requestTimeout)
-	ctx, cancel := context.WithDeadline(ctx, deadline)
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
+	deadline, _ := ctx.Deadline()
+	client := httpClient
 	fail := func(err error) (int, []byte, error) {
 		var netErr net.Error
 		if errors.Is(err, context.DeadlineExceeded) || ctx.Err() == context.DeadlineExceeded || (errors.As(err, &netErr) && netErr.Timeout()) {
@@ -134,7 +144,14 @@ func request(ctx context.Context, method, path string, o callOpts) (int, []byte,
 		return 0, nil, newErr("network", 0, fmt.Sprintf("network request failed: %v", err))
 	}
 	for attempt := 0; ; attempt++ {
-		req, err := http.NewRequestWithContext(ctx, method, fullURL, bytes.NewReader(br))
+		hasRetry := method == http.MethodGet && attempt < maxRetries
+		tryDeadline := deadline
+		if hasRetry {
+			tryDeadline = time.Now().Add(time.Until(deadline) / time.Duration(maxRetries-attempt+1))
+		}
+		tryCtx, cancelTry := context.WithDeadline(ctx, tryDeadline)
+		defer cancelTry()
+		req, err := http.NewRequestWithContext(tryCtx, method, fullURL, bytes.NewReader(br))
 		if err != nil {
 			return 0, nil, newErr("network", 0, fmt.Sprintf("failed to create request: %v", err))
 		}
@@ -159,7 +176,7 @@ func request(ctx context.Context, method, path string, o callOpts) (int, []byte,
 		for _, c := range o.cookies {
 			req.AddCookie(c)
 		}
-		resp, err := httpClient.Do(req)
+		resp, err := client.Do(req)
 		var b []byte
 		if err == nil {
 			if o.header != nil {
@@ -173,11 +190,16 @@ func request(ctx context.Context, method, path string, o callOpts) (int, []byte,
 				return resp.StatusCode, b, nil
 			}
 		}
-		if !retry || ctx.Err() != nil || attempt == maxRetries || time.Until(deadline) <= retryDelay {
+		hung := err != nil && tryCtx.Err() != nil
+		if !hasRetry || ctx.Err() != nil || (!hung && time.Until(deadline) <= retryDelay) {
 			if err != nil {
 				return fail(err)
 			}
 			return resp.StatusCode, b, nil
+		}
+		client = newConnectionClient()
+		if hung {
+			continue
 		}
 		select {
 		case <-ctx.Done():
