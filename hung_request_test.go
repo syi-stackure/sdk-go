@@ -1,6 +1,7 @@
 package stackure
 
 import (
+	"crypto/tls"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -164,5 +165,40 @@ func TestSessionCheckIsAnsweredOnNewConnectionWhenAppWrapsDefaultTransport(t *te
 	}
 	if httpClient.Load() != &shared {
 		t.Fatal("later calls no longer go through the app's transport")
+	}
+}
+
+type deadPool struct{}
+
+func (deadPool) RoundTrip(r *http.Request) (*http.Response, error) {
+	hang(r)
+	return nil, r.Context().Err()
+}
+
+func TestSessionCheckIsAnsweredOnNewConnectionWhenAppSetsItsOwnHTTP2Pool(t *testing.T) {
+	plain, client, initial := http.DefaultTransport, httpClient.Load(), defaultTransport
+	t.Cleanup(func() {
+		http.DefaultTransport, defaultTransport = plain, initial
+		httpClient.Store(client)
+	})
+	own := plain.(*http.Transport).Clone()
+	own.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{
+		"h2": func(string, *tls.Conn) http.RoundTripper { return deadPool{} },
+	}
+	defaultTransport = own
+	for _, transport := range []http.RoundTripper{own, wrappedTransport{own}} {
+		http.DefaultTransport = transport
+		shared := *client
+		shared.Transport = nil
+		httpClient.Store(&shared)
+		requests := answerWith(t, func(w http.ResponseWriter, r *http.Request, _ int32) {
+			if r.ProtoMajor != 2 {
+				t.Errorf("got %s, want HTTP/2", r.Proto)
+			}
+			_, _ = w.Write([]byte(authenticated + "}"))
+		})
+		if err := checkSession(t); err != nil || requests.Load() != 1 {
+			t.Fatalf("got error %v after %d requests, want an answer to the second try", err, requests.Load())
+		}
 	}
 }

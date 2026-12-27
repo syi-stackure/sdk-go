@@ -28,19 +28,28 @@ func init() {
 	})
 }
 
+func freshTransport(shared *http.Transport) *http.Transport {
+	transport := shared.Clone()
+	if transport.TLSNextProto["h2"] != nil {
+		transport.TLSNextProto = nil
+		transport.ForceAttemptHTTP2 = true
+	}
+	return transport
+}
+
 func renewClient(old *http.Client) *http.Client {
 	client := *old
 	shared, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
 		transport := &http.Transport{Proxy: http.ProxyFromEnvironment, ForceAttemptHTTP2: true}
 		if defaultTransport != nil {
-			transport = defaultTransport.Clone()
+			transport = freshTransport(defaultTransport)
 		}
 		transport.DisableKeepAlives = true
 		client.Transport = transport
 		return &client
 	}
-	client.Transport = shared.Clone()
+	client.Transport = freshTransport(shared)
 	if httpClient.CompareAndSwap(old, &client) && old.Transport != nil {
 		old.CloseIdleConnections()
 	}
