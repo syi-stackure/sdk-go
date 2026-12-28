@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -76,6 +77,11 @@ func wantsHTML(r *http.Request) bool {
 	return strings.Contains(accept, "text/html") && !strings.Contains(accept, "application/json")
 }
 
+func isPageVisit(r *http.Request) bool {
+	dest := r.Header.Get("Sec-Fetch-Dest")
+	return r.Method == http.MethodGet && wantsHTML(r) && (dest == "" || dest == "document")
+}
+
 func failurePage(message string) string {
 	return baseURL() + signInPage + "?state=error&message=" + message
 }
@@ -129,7 +135,7 @@ func adoptToken(w http.ResponseWriter, r *http.Request, form url.Values) bool {
 	}
 
 	setCookie(w, r, sessionCookie, tok, sessionCookieMaxAge)
-	http.Redirect(w, r, safePath(r.URL.RequestURI()), http.StatusSeeOther)
+	http.Redirect(w, r, ownPath(r), http.StatusSeeOther)
 	return true
 }
 
@@ -146,7 +152,7 @@ func newDevSignIn(r *http.Request, verifier string) *devSignIn {
 	}
 	sum := sha256.Sum256([]byte(verifier))
 	return &devSignIn{
-		url:       scheme + "://" + r.Host + safePath(r.URL.RequestURI()),
+		url:       scheme + "://" + r.Host + ownPath(r),
 		challenge: base64.RawURLEncoding.EncodeToString(sum[:]),
 	}
 }
@@ -158,7 +164,7 @@ func stashCode(w http.ResponseWriter, r *http.Request, form url.Values) bool {
 	}
 
 	setCookie(w, r, codeCookie, code, codeMaxAge)
-	http.Redirect(w, r, safePath(r.URL.RequestURI()), http.StatusSeeOther)
+	http.Redirect(w, r, ownPath(r), http.StatusSeeOther)
 	return true
 }
 
@@ -182,15 +188,60 @@ func redeemCode(w http.ResponseWriter, r *http.Request) bool {
 	}
 
 	setCookie(w, r, sessionCookie, tok, sessionCookieMaxAge)
-	http.Redirect(w, r, safePath(r.URL.RequestURI()), http.StatusSeeOther)
+	http.Redirect(w, r, ownPath(r), http.StatusSeeOther)
 	return true
 }
 
-func safePath(p string) string {
+func ownPath(r *http.Request) string {
+	p := r.RequestURI
+	if !strings.HasPrefix(p, "/") {
+		p = r.URL.RequestURI()
+	}
 	if !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") || strings.HasPrefix(p, "/\\") {
 		return "/"
 	}
 	return p
+}
+
+func returnCookieName(r *http.Request) string {
+	if isHTTPS(r) {
+		return "__Host-" + returnCookie
+	}
+	return returnCookie
+}
+
+func returnPath(p string) string {
+	p, query, _ := strings.Cut(p, "?")
+	kept := slices.DeleteFunc(strings.Split(query, "&"), func(s string) bool { return strings.HasPrefix(s, tokenParam+"=") })
+	if query = strings.Join(kept, "&"); query != "" {
+		p += "?" + query
+	}
+	if !returnRegex.MatchString(p) || len(url.QueryEscape(p)) > maxReturn {
+		return ""
+	}
+	return p
+}
+
+func keepReturn(w http.ResponseWriter, r *http.Request) {
+	maxAge := returnMaxAge
+	to := returnPath(ownPath(r))
+	if to == "" {
+		maxAge = -1
+	}
+	setCookie(w, r, returnCookieName(r), url.QueryEscape(to), maxAge)
+}
+
+func takeReturn(w http.ResponseWriter, r *http.Request) string {
+	kept := cookie(r, returnCookieName(r))
+	if kept == "" || !isPageVisit(r) {
+		return ""
+	}
+	setCookie(w, r, returnCookieName(r), "", -1)
+	to, _ := url.QueryUnescape(kept)
+	if to = returnPath(to); to == returnPath(ownPath(r)) {
+		return ""
+	}
+	return to
 }
 
 func Auth() func(http.Handler) http.Handler {
@@ -217,6 +268,8 @@ func Auth() func(http.Handler) http.Handler {
 				if result.Error.Code == 401 && wantsHTML(r) && result.Error.SignInURL != "" {
 					if local {
 						setCookie(w, r, verifierCookie, verifier, verifierMaxAge)
+					} else if isPageVisit(r) {
+						keepReturn(w, r)
 					}
 					http.Redirect(w, r, result.Error.SignInURL, http.StatusFound)
 					return
@@ -228,6 +281,11 @@ func Auth() func(http.Handler) http.Handler {
 
 			if renewed {
 				setCookie(w, r, sessionCookie, sessionToken(r), sessionCookieMaxAge)
+			}
+			if to := takeReturn(w, r); to != "" {
+				w.Header().Set("Location", to)
+				w.WriteHeader(http.StatusSeeOther)
+				return
 			}
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userContextKey, result.User)))
 		})

@@ -14,11 +14,14 @@ const (
 	platformCookie      = "session"
 	codeCookie          = "stackure_code"
 	verifierCookie      = "stackure_verifier"
+	returnCookie        = "stackure_return"
 	tokenParam          = "session_token"
 	codeParam           = "stackure_code"
 	sessionCookieMaxAge = 400 * 24 * 3600
 	codeMaxAge          = 60
 	verifierMaxAge      = 15 * 60
+	returnMaxAge        = 10 * 60
+	maxReturn           = 2048
 	verifierBytes       = 32
 	maxHandoffBody      = 4 << 10
 	requestTimeout      = 2 * time.Second

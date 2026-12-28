@@ -10,6 +10,7 @@ var (
 	uuidRegex  = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 	codeRegex  = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
+	returnRegex   = regexp.MustCompile(`^/([\x21-.0-\[\]-~][\x21-~]*)?$`)
 	loopbackRegex = regexp.MustCompile(`^(localhost|127\.0\.0\.1)(:\d+)?$`)
 )
 
