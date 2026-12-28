@@ -19,7 +19,11 @@ sign)
 push)
   version=$(sed -n 's/^tag v//p' "$made/tag")
   git push origin "$(git hash-object -t tag -w "$made/tag"):refs/tags/v$version"
-  curl -sSf "https://proxy.golang.org/$(go list -m)/@v/v$version.info" >/dev/null
+  module=$(go list -m)
+  curl -sSf "https://proxy.golang.org/$module/@v/v$version.info" >/dev/null || {
+    GOPROXY=direct go list -m "$module@v$version" || { echo "$module@v$version is served by neither proxy.golang.org nor its origin" >&2; exit 1; }
+    echo "warning: proxy.golang.org did not fetch $module@v$version, its origin serves it" >&2
+  }
   ;;
 *)
   echo "no release step $step" >&2
