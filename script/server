@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export STACKURE_BASE_URL=http://localhost:3000 STACKURE_APP_ID=5a3b1e00-0000-4000-8000-000000000001 STACKURE_APP_SECRET=local-only-app-secret-000000000000000000000000000000000000000000
+exec go run ./example
