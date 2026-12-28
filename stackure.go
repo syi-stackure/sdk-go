@@ -273,7 +273,7 @@ func clientIP(r *http.Request) string {
 }
 
 func cookie(r *http.Request, name string) string {
-	if c, err := r.Cookie(name); err == nil {
+	if c, err := r.Cookie(cookieName(r, name)); err == nil {
 		return c.Value
 	}
 	return ""

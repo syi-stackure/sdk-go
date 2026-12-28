@@ -24,7 +24,7 @@ func hang(r *http.Request) { <-r.Context().Done() }
 func checkSession(t *testing.T) error {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, "https://app.example.com/", nil)
-	req.AddCookie(&http.Cookie{Name: sessionCookie, Value: testToken})
+	req.AddCookie(&http.Cookie{Name: "__Host-" + sessionCookie, Value: testToken})
 	start := time.Now()
 	session, err := ValidateSession(req)
 	if took := time.Since(start); took > requestTimeout+300*time.Millisecond {

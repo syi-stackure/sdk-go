@@ -37,7 +37,7 @@ func authCookies(t *testing.T, body string) []*http.Cookie {
 	t.Helper()
 	validateBody = body
 	req := httptest.NewRequest(http.MethodGet, "https://app.example.com/", nil)
-	req.AddCookie(&http.Cookie{Name: sessionCookie, Value: testToken})
+	req.AddCookie(&http.Cookie{Name: "__Host-" + sessionCookie, Value: testToken})
 	rec := httptest.NewRecorder()
 	Auth()(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(rec, req)
 	return rec.Result().Cookies()
@@ -51,7 +51,7 @@ func TestAuthRenewsSessionCookie(t *testing.T) {
 		t.Fatalf("got %d cookies, want 1", len(cookies))
 	}
 	c := cookies[0]
-	if c.Name != sessionCookie || c.Value != testToken || c.MaxAge != 34560000 || c.Path != "/" || !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteLaxMode {
+	if c.Name != "__Host-"+sessionCookie || c.Value != testToken || c.MaxAge != 34560000 || c.Path != "/" || !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteLaxMode {
 		t.Fatalf("unexpected cookie %v", c)
 	}
 }

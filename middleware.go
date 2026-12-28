@@ -25,7 +25,9 @@ func UserFromContext(ctx context.Context) *User {
 }
 
 func isHTTPS(r *http.Request) bool {
-	return r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+	proto, _, _ := strings.Cut(r.Header.Get("X-Forwarded-Proto"), ",")
+	proto = strings.ToLower(strings.TrimSpace(proto))
+	return r.TLS != nil || proto == "https" || proto == "wss"
 }
 
 func Verify(r *http.Request) *VerifyResult {
@@ -108,9 +110,16 @@ func handoffForm(r *http.Request, local bool) url.Values {
 	return v
 }
 
+func cookieName(r *http.Request, name string) string {
+	if isHTTPS(r) {
+		return "__Host-" + name
+	}
+	return name
+}
+
 func setCookie(w http.ResponseWriter, r *http.Request, name, value string, maxAge int) {
 	http.SetCookie(w, &http.Cookie{
-		Name:     name,
+		Name:     cookieName(r, name),
 		Value:    value,
 		Path:     "/",
 		MaxAge:   maxAge,
@@ -203,13 +212,6 @@ func ownPath(r *http.Request) string {
 	return p
 }
 
-func returnCookieName(r *http.Request) string {
-	if isHTTPS(r) {
-		return "__Host-" + returnCookie
-	}
-	return returnCookie
-}
-
 func returnPath(p string) string {
 	p, query, _ := strings.Cut(p, "?")
 	kept := slices.DeleteFunc(strings.Split(query, "&"), func(s string) bool { return strings.HasPrefix(s, tokenParam+"=") })
@@ -228,15 +230,15 @@ func keepReturn(w http.ResponseWriter, r *http.Request) {
 	if to == "" {
 		maxAge = -1
 	}
-	setCookie(w, r, returnCookieName(r), url.QueryEscape(to), maxAge)
+	setCookie(w, r, returnCookie, url.QueryEscape(to), maxAge)
 }
 
 func takeReturn(w http.ResponseWriter, r *http.Request) string {
-	kept := cookie(r, returnCookieName(r))
+	kept := cookie(r, returnCookie)
 	if kept == "" || !isPageVisit(r) {
 		return ""
 	}
-	setCookie(w, r, returnCookieName(r), "", -1)
+	setCookie(w, r, returnCookie, "", -1)
 	to, _ := url.QueryUnescape(kept)
 	if to = returnPath(to); to == returnPath(ownPath(r)) {
 		return ""
@@ -364,8 +366,12 @@ func Logout(w http.ResponseWriter, r *http.Request) {
 	}
 	dest := baseURL() + homePage
 	if tok := sessionToken(r); uuidRegex.MatchString(tok) {
-		st, _, err := request(context.WithoutCancel(r.Context()), http.MethodPost, signOutPath, callOpts{bearer: tok, noBody: true, ua: r.UserAgent(), ip: clientIP(r)})
+		st, b, err := request(context.WithoutCancel(r.Context()), http.MethodPost, signOutPath, callOpts{bearer: tok, noBody: true, ua: r.UserAgent(), ip: clientIP(r)})
 		if err != nil || st/100 != 2 {
+			if err == nil {
+				err = handleResponse(st, b, nil)
+			}
+			log.Printf("stackure: sign-out error: %v", err)
 			dest = baseURL() + signOutPage
 		}
 	}

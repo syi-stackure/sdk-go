@@ -30,7 +30,7 @@ func send(t *testing.T, method, target, body string, header map[string]string) *
 }
 
 func signedIn(kept string) map[string]string {
-	return map[string]string{"Cookie": sessionCookie + "=" + testToken + "; __Host-stackure_return=" + kept}
+	return map[string]string{"Cookie": "__Host-" + sessionCookie + "=" + testToken + "; __Host-stackure_return=" + kept}
 }
 
 func expect(t *testing.T, res *http.Response, status int, location string, cookies ...string) {
