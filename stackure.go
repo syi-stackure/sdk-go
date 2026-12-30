@@ -500,7 +500,7 @@ func completeSession(s *Session) error {
 	if s.User == nil {
 		return nil
 	}
-	if s.User.UserID == "" || s.User.AccountID == "" || s.User.UserEmail == "" {
+	if s.User.UserID == "" || s.User.AccountID == "" {
 		return newErr("network", 0, "unexpected user payload format")
 	}
 	if s.User.UserTeams == nil {

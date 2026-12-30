@@ -78,3 +78,16 @@ func TestUserWithoutItsFieldsIsNotSignedIn(t *testing.T) {
 		}
 	}
 }
+
+func TestAMachineWithNoEmailIsSignedIn(t *testing.T) {
+	answerAPI(t, 200, `{"authenticated":true,"user":{"user_id":"m","account_id":"a","user_email":"","user_first_name":"Machine","user_last_name":""}}`)
+	r := appRequest("GET", "https://app.example.com/")
+	if result := Verify(r); !result.Authenticated || result.User.UserID != "m" {
+		t.Errorf("Verify gave %+v, want the machine", result)
+	}
+	reached := false
+	serve(MCP()(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true })), r)
+	if !reached {
+		t.Error("MCP signed no machine in")
+	}
+}
