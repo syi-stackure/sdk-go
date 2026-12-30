@@ -366,8 +366,10 @@ func validateToken(tok string, r *http.Request, dev *devSignIn) (*validated, err
 	if err := getWithSession(r, validatePath, q, tok, nil, out); err != nil {
 		return nil, err
 	}
+	if err := completeSession(&out.Session); err != nil {
+		return nil, err
+	}
 	noteAnsweredCheck()
-	withEmptyTeams(&out.Session)
 	return out, nil
 }
 
@@ -487,13 +489,22 @@ func validateMCP(r *http.Request) (*mcpSession, error) {
 	if err := handleResponse(st, b, out); err != nil {
 		return nil, err
 	}
+	if err := completeSession(&out.Session); err != nil {
+		return nil, err
+	}
 	noteAnsweredCheck()
-	withEmptyTeams(&out.Session)
 	return out, nil
 }
 
-func withEmptyTeams(s *Session) {
-	if s.User != nil && s.User.UserTeams == nil {
+func completeSession(s *Session) error {
+	if s.User == nil {
+		return nil
+	}
+	if s.User.UserID == "" || s.User.AccountID == "" || s.User.UserEmail == "" {
+		return newErr("network", 0, "unexpected user payload format")
+	}
+	if s.User.UserTeams == nil {
 		s.User.UserTeams = []Team{}
 	}
+	return nil
 }

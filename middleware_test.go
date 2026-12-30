@@ -43,7 +43,7 @@ func authCookies(t *testing.T, body string) []*http.Cookie {
 	return rec.Result().Cookies()
 }
 
-const authenticated = `{"authenticated":true,"user":{"user_email":"user@example.com"}`
+const authenticated = `{"authenticated":true,"user":{"user_id":"u","account_id":"a","user_email":"user@example.com"}`
 
 func TestAuthRenewsSessionCookie(t *testing.T) {
 	cookies := authCookies(t, authenticated+`,"renewed":true}`)
@@ -59,5 +59,19 @@ func TestAuthRenewsSessionCookie(t *testing.T) {
 func TestAuthLeavesCookieWhenNotRenewed(t *testing.T) {
 	if cookies := authCookies(t, authenticated+`}`); len(cookies) != 0 {
 		t.Fatalf("got cookies %v, want none", cookies)
+	}
+}
+
+func TestUserWithoutItsFieldsIsNotSignedIn(t *testing.T) {
+	for _, user := range []string{`{}`, `{"user_id":"u","user_email":"user@example.com"}`} {
+		answerAPI(t, 200, `{"authenticated":true,"user":`+user+`}`)
+		r := appRequest("GET", "https://app.example.com/")
+		if result := Verify(r); result.Authenticated || result.Error == nil || result.Error.Code != 500 {
+			t.Errorf("%s: Verify gave %+v, want a failed check", user, result)
+		}
+		next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Errorf("%s: MCP signed in", user) })
+		if code := serve(MCP()(next), r).StatusCode; code != 503 {
+			t.Errorf("%s: MCP answered %d, want 503", user, code)
+		}
 	}
 }
