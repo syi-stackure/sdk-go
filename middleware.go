@@ -80,7 +80,7 @@ func logCheckError(r *http.Request, err error) {
 	var se *StackureError
 	switch {
 	case r.Context().Err() == context.Canceled:
-	case errors.As(err, &se) && (se.Code == "validation" || se.StatusCode/100 == 4 && se.StatusCode != http.StatusTooManyRequests):
+	case errors.As(err, &se) && (se.Code == "validation" || se.StatusCode/100 == 4):
 		level = slog.LevelError
 	default:
 		now := time.Now()
