@@ -28,6 +28,7 @@ const (
 	maxRetries          = 1
 	retryDelay          = 500 * time.Millisecond
 	maxEvents           = 100
+	maxCheckOutage      = time.Minute
 
 	magicLinkPath      = "/api/public/auth/magic-link/send"
 	validatePath       = "/api/public/auth/session/validate"

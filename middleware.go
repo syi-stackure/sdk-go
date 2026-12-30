@@ -7,13 +7,19 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
+	"time"
 )
+
+var checksFailingSince atomic.Pointer[time.Time]
 
 type contextKey struct{}
 
@@ -38,7 +44,7 @@ func Verify(r *http.Request) *VerifyResult {
 func check(r *http.Request, dev *devSignIn) (*VerifyResult, bool) {
 	session, err := validate(sessionToken(r), r, dev)
 	if err != nil {
-		return &VerifyResult{Error: verifyFailed(err)}, false
+		return &VerifyResult{Error: verifyFailed(r, err)}, false
 	}
 
 	if !session.Authenticated || session.User == nil {
@@ -69,8 +75,25 @@ func validate(tok string, r *http.Request, dev *devSignIn) (*validated, error) {
 	return v, nil
 }
 
-func verifyFailed(err error) *VerifyError {
-	log.Printf("stackure: verification error: %v", err)
+func logCheckError(r *http.Request, err error) {
+	level := slog.LevelInfo
+	var se *StackureError
+	switch {
+	case r.Context().Err() == context.Canceled:
+	case errors.As(err, &se) && (se.Code == "validation" || se.StatusCode/100 == 4 && se.StatusCode != http.StatusTooManyRequests):
+		level = slog.LevelError
+	default:
+		now := time.Now()
+		checksFailingSince.CompareAndSwap(nil, &now)
+		if since := checksFailingSince.Load(); since != nil && now.Sub(*since) > maxCheckOutage {
+			level = slog.LevelError
+		}
+	}
+	slog.Log(r.Context(), level, "stackure: verification error", "error", err)
+}
+
+func verifyFailed(r *http.Request, err error) *VerifyError {
+	logCheckError(r, err)
 	return &VerifyError{Code: 500, Message: "Authentication verification failed"}
 }
 
@@ -136,7 +159,7 @@ func adoptToken(w http.ResponseWriter, r *http.Request, form url.Values) bool {
 	}
 	s, err := validate(tok, r, nil)
 	if err != nil {
-		refuse(w, r, verifyFailed(err))
+		refuse(w, r, verifyFailed(r, err))
 		return true
 	}
 	if !s.Authenticated {
@@ -325,7 +348,7 @@ func MCP() func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			session, err := validateMCP(r)
 			if err != nil {
-				log.Printf("stackure: verification error: %v", err)
+				logCheckError(r, err)
 				deny(w, http.StatusServiceUnavailable, "unavailable")
 				return
 			}

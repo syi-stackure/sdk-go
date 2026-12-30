@@ -342,6 +342,7 @@ func validateToken(tok string, r *http.Request, dev *devSignIn) (*validated, err
 	if err := getWithSession(r, validatePath, q, tok, nil, out); err != nil {
 		return nil, err
 	}
+	checksFailingSince.Store(nil)
 	withEmptyTeams(&out.Session)
 	return out, nil
 }
@@ -462,6 +463,7 @@ func validateMCP(r *http.Request) (*mcpSession, error) {
 	if err := handleResponse(st, b, out); err != nil {
 		return nil, err
 	}
+	checksFailingSince.Store(nil)
 	withEmptyTeams(&out.Session)
 	return out, nil
 }
