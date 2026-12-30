@@ -272,6 +272,9 @@ func takeReturn(w http.ResponseWriter, r *http.Request) string {
 func Auth() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if answerKnock(w, r) {
+				return
+			}
 			local := isLoopback(r)
 			form := handoffForm(r, local)
 			if adoptToken(w, r, form) {
@@ -346,6 +349,9 @@ func deny(w http.ResponseWriter, code int, msg string) {
 func MCP() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if answerKnock(w, r) {
+				return
+			}
 			session, err := validateMCP(r)
 			if err != nil {
 				logCheckError(r, err)

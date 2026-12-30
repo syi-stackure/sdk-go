@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 )
 
 type apiCall struct{ line, authorization, body string }
@@ -170,10 +169,9 @@ func TestClosedOrganizationIsReportedDeletedOnlyAfterSuccess(t *testing.T) {
 		return nil
 	})
 	first, second := <-acks, <-acks
-	for draining.Load() {
-		time.Sleep(time.Millisecond)
-	}
+	draining <- struct{}{}
 	orgClosed.Store(nil)
+	<-draining
 	answer = nil
 	if len(first) != 0 || strings.Join(second, ",") != "1" || strings.Join(deleted, ",") != "good,bad" || len(acks) != 0 {
 		t.Fatalf("got acks %v then %v, deleted %v", first, second, deleted)

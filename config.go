@@ -28,6 +28,7 @@ const (
 	maxRetries          = 1
 	retryDelay          = 500 * time.Millisecond
 	maxEvents           = 100
+	maxKnockAge         = 5 * time.Minute
 	maxCheckOutage      = time.Minute
 
 	magicLinkPath      = "/api/public/auth/magic-link/send"
@@ -51,9 +52,11 @@ type environment struct {
 	appSecret, secretErr string
 }
 
-var loadEnvironment = sync.OnceValue(func() environment {
+var loadEnvironment = sync.OnceValue(readEnvironment)
+
+func readEnvironment() environment {
 	e := environment{
-		appID:     os.Getenv("STACKURE_APP_ID"),
+		appID:     strings.ToLower(os.Getenv("STACKURE_APP_ID")),
 		appSecret: os.Getenv("STACKURE_APP_SECRET"),
 	}
 	base := strings.TrimRight(os.Getenv("STACKURE_BASE_URL"), "/")
@@ -76,7 +79,7 @@ var loadEnvironment = sync.OnceValue(func() environment {
 		e.secretErr = "STACKURE_APP_SECRET is not set"
 	}
 	return e
-})
+}
 
 func validPort(p string) bool {
 	n, err := strconv.Atoi(p)
