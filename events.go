@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -159,7 +160,7 @@ func processEvents(ctx context.Context, fn orgClosedFunc) bool {
 }
 
 func notDeleted(err error) bool {
-	log.Printf("stackure: closed organizations not deleted yet: %v", err)
+	slog.Error("stackure: closed organizations not deleted yet", "error", err)
 	return false
 }
 

@@ -9,17 +9,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
-	"sync/atomic"
-	"time"
 )
-
-var checksFailingSince atomic.Pointer[time.Time]
 
 type contextKey struct{}
 
@@ -75,25 +70,19 @@ func validate(tok string, r *http.Request, dev *devSignIn) (*validated, error) {
 	return v, nil
 }
 
-func logCheckError(r *http.Request, err error) {
+func logFailedCall(r *http.Request, message string, err error) {
 	level := slog.LevelInfo
 	var se *StackureError
 	switch {
 	case r.Context().Err() == context.Canceled:
-	case errors.As(err, &se) && (se.Code == "validation" || se.StatusCode/100 == 4):
+	case errors.As(err, &se) && (se.Code == "validation" || se.StatusCode/100 == 4), noteFailedCheck():
 		level = slog.LevelError
-	default:
-		now := time.Now()
-		checksFailingSince.CompareAndSwap(nil, &now)
-		if since := checksFailingSince.Load(); since != nil && now.Sub(*since) > maxCheckOutage {
-			level = slog.LevelError
-		}
 	}
-	slog.Log(r.Context(), level, "stackure: verification error", "error", err)
+	slog.Log(r.Context(), level, message, "error", err)
 }
 
 func verifyFailed(r *http.Request, err error) *VerifyError {
-	logCheckError(r, err)
+	logFailedCall(r, "stackure: verification error", err)
 	return &VerifyError{Code: 500, Message: "Authentication verification failed"}
 }
 
@@ -210,7 +199,7 @@ func redeemCode(w http.ResponseWriter, r *http.Request) bool {
 
 	tok, err := exchangeCode(code, cookie(r, verifierCookie), r)
 	if err != nil {
-		log.Printf("stackure: localhost sign-in failed: %v", err)
+		slog.Info("stackure: localhost sign-in failed", "error", err)
 		if wantsHTML(r) {
 			http.Redirect(w, r, failurePage("localhostFailed"), http.StatusSeeOther)
 		} else {
@@ -354,7 +343,7 @@ func MCP() func(http.Handler) http.Handler {
 			}
 			session, err := validateMCP(r)
 			if err != nil {
-				logCheckError(r, err)
+				logFailedCall(r, "stackure: verification error", err)
 				deny(w, http.StatusServiceUnavailable, "unavailable")
 				return
 			}
@@ -400,7 +389,7 @@ func Logout(w http.ResponseWriter, r *http.Request) {
 			if err == nil {
 				err = handleResponse(st, b, nil)
 			}
-			log.Printf("stackure: sign-out error: %v", err)
+			logFailedCall(r, "stackure: sign-out error", err)
 			dest = baseURL() + signOutPage
 		}
 	}

@@ -34,6 +34,10 @@ func main() {
 }
 ```
 
+## Logs
+
+A sign-in check that can't reach Stackure is logged at info, and at error once such failures go on for over 60 seconds. A process that lives for one request never reaches 60 seconds, so there an outage shows at your host, not in the SDK's log.
+
 ## Docs
 
 - Guide and reference: [stackure.com/docs/go](https://stackure.com/docs/go)

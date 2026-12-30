@@ -3,6 +3,7 @@ package stackure
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -12,89 +13,127 @@ import (
 	"time"
 )
 
-func TestFailedCheckIsLoudOnlyWhenItLasts(t *testing.T) {
+type levelStep struct {
+	name    string
+	seconds time.Duration
+	does    int
+	level   string
+}
+
+const noSession, callerGone, neverAnswered, hungUp = 0, 1, 2, 3
+
+func logSteps(t *testing.T) *bytes.Buffer {
 	var lines bytes.Buffer
 	before := slog.Default()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&lines, nil)))
 	t.Cleanup(func() {
 		slog.SetDefault(before)
 		answer = nil
-		checksFailingSince.Store(nil)
+		outage.since, outage.lastFailure, outage.answered = time.Time{}, time.Time{}, false
 	})
-	auth := Auth()(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	mcp := MCP()(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	gone, leave := context.WithCancel(context.Background())
-	leave()
-	const passing, lasting = 59 * time.Second, 61 * time.Second
-	for _, tc := range []struct {
+	return &lines
+}
+
+func TestFailedCallIsAnErrorOnlyWhenItIsRefusedOrLasts(t *testing.T) {
+	lines := logSteps(t)
+	next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
+	checks := []levelStep{
+		{"refused app", 0, 403, "ERROR"},
+		{"unknown app", 0, 400, "ERROR"},
+		{"over the rate limit", 0, 429, "ERROR"},
+		{"first 5xx, a refusal long before", 61, 500, "INFO"},
+		{"answered in an outage", 30, 200, ""},
+		{"5xx for under a minute", 20, 500, "INFO"},
+		{"5xx for over a minute, others answered", 15, 500, "ERROR"},
+		{"caller gone in an outage", 0, callerGone, "INFO"},
+		{"refused in an outage", 0, 403, "ERROR"},
+		{"5xx after a refusal", 0, 500, "ERROR"},
+		{"answered", 0, 200, ""},
+		{"5xx a minute after the last, answered between", 61, 500, "INFO"},
+		{"visitor without a session", 0, noSession, ""},
+		{"5xx a minute after the last, none answered", 61, 500, "ERROR"},
+		{"answered again", 0, 200, ""},
+		{"timeout", 61, neverAnswered, "INFO"},
+		{"network failure", 0, hungUp, "INFO"},
+		{"answered at last", 0, 200, ""},
+	}
+	signOuts := []levelStep{
+		{"first 5xx", 61, 500, "INFO"},
+		{"refused", 0, 403, "ERROR"},
+		{"signed out", 0, 200, ""},
+		{"5xx for over a minute, a sign-out between", 61, 500, "ERROR"},
+	}
+	for _, kind := range []struct {
 		name    string
-		status  int
-		failing time.Duration
-		ctx     context.Context
-		level   string
-		marked  bool
-	}{
-		{"refused app", 403, 0, nil, "ERROR", false},
-		{"unknown app", 400, 0, nil, "ERROR", false},
-		{"first 5xx", 500, 0, nil, "INFO", true},
-		{"over the rate limit", 429, 0, nil, "ERROR", false},
-		{"5xx for under a minute", 500, passing, nil, "INFO", true},
-		{"5xx for over a minute", 500, lasting, nil, "ERROR", true},
-		{"caller gone", 500, 0, gone, "INFO", false},
-		{"caller gone in an outage", 500, lasting, gone, "INFO", true},
-		{"answered", 200, lasting, nil, "", false},
-	} {
-		for name, handler := range map[string]http.Handler{"Auth": auth, "MCP": mcp} {
+		handler http.Handler
+		steps   []levelStep
+	}{{"auth", Auth()(next), checks}, {"mcp", MCP()(next), checks}, {"logout", http.HandlerFunc(Logout), signOuts}} {
+		for _, step := range kind.steps {
+			if step.does == noSession && kind.name == "mcp" {
+				continue
+			}
+			if !outage.since.IsZero() {
+				outage.since, outage.lastFailure = outage.since.Add(-step.seconds*time.Second), outage.lastFailure.Add(-step.seconds*time.Second)
+			}
 			answer = func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(tc.status)
-				_, _ = io.WriteString(w, authenticated+"}")
+				switch step.does {
+				case neverAnswered:
+					<-r.Context().Done()
+				case hungUp:
+					panic(http.ErrAbortHandler)
+				default:
+					w.WriteHeader(step.does)
+					_, _ = io.WriteString(w, authenticated+"}")
+				}
+			}
+			method, cookie := "GET", "__Host-"+sessionCookie+"="+testToken
+			if kind.name == "logout" {
+				method = "POST"
+			}
+			if step.does == noSession {
+				cookie = ""
+			}
+			r := appRequest(method, "https://app.example.com/", "Cookie", cookie, "Sec-Fetch-Site", "same-origin")
+			if step.does == callerGone {
+				ctx, leave := context.WithCancel(r.Context())
+				leave()
+				r = r.WithContext(ctx)
 			}
 			lines.Reset()
-			checksFailingSince.Store(nil)
-			if tc.failing > 0 {
-				since := time.Now().Add(-tc.failing)
-				checksFailingSince.Store(&since)
+			serve(kind.handler, r)
+			if got := lines.String(); (step.level == "") != (got == "") || !strings.Contains(got, step.level) {
+				t.Errorf("%s, %s: logged %q, want level %q", kind.name, step.name, got, step.level)
 			}
-			r := appRequest("GET", "https://app.example.com/mcp", "Authorization", "Bearer "+testToken)
-			if tc.ctx != nil {
-				r = r.WithContext(tc.ctx)
-			}
-			serve(handler, r)
-			got := lines.String()
-			if (tc.level == "") != (got == "") || !strings.Contains(got, tc.level) || (checksFailingSince.Load() != nil) != tc.marked {
-				t.Errorf("%s, %s: logged %q, marked %v, want level %q, marked %v", name, tc.name, got, checksFailingSince.Load() != nil, tc.level, tc.marked)
-			}
-		}
-	}
-
-	since := time.Now().Add(-lasting)
-	checksFailingSince.Store(&since)
-	serve(auth, appRequest("GET", "https://app.example.com/", "Cookie", ""))
-	if checksFailingSince.Load() == nil {
-		t.Error("a visitor without a session, who asks Stackure nothing, ended the outage")
-	}
-
-	for _, tc := range []struct{ err, level string }{{"validation", "ERROR"}, {"timeout", "INFO"}, {"network", "INFO"}} {
-		lines.Reset()
-		checksFailingSince.Store(nil)
-		logCheckError(appRequest("GET", "/"), newErr(tc.err, 0, "failed"))
-		if !strings.Contains(lines.String(), tc.level) {
-			t.Errorf("%s: logged %q, want level %s", tc.err, lines.String(), tc.level)
 		}
 	}
 }
 
+func TestLevelsOfWhatAStrangerCanCauseAndOfDeletionsLeft(t *testing.T) {
+	lines := logSteps(t)
+	answer = func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(403) }
+	serve(Auth()(http.NotFoundHandler()), appRequest("GET", "http://localhost:3000/", "Cookie", codeCookie+"="+strings.Repeat("a", 64)))
+	if got := lines.String(); !strings.Contains(got, `"level":"INFO","msg":"stackure: localhost sign-in failed"`) {
+		t.Errorf("localhost sign-in logged %q, want level INFO", got)
+	}
+	lines.Reset()
+	notDeleted(errors.New("failed"))
+	if got := lines.String(); !strings.Contains(got, `"level":"ERROR"`) {
+		t.Errorf("an organization not deleted logged %q, want level ERROR", got)
+	}
+	lines.Reset()
+	logFailedCall(appRequest("GET", "/"), "stackure: verification error", newErr("validation", 0, "failed"))
+	if got := lines.String(); !strings.Contains(got, `"level":"ERROR"`) {
+		t.Errorf("an app ID that is not set logged %q, want level ERROR", got)
+	}
+}
+
 func TestChecksFailAndRecoverAtOnce(t *testing.T) {
-	before := slog.Default()
+	logSteps(t)
 	slog.SetDefault(slog.New(slog.DiscardHandler))
-	t.Cleanup(func() {
-		slog.SetDefault(before)
-		checksFailingSince.Store(nil)
-	})
 	var checks sync.WaitGroup
 	for range 50 {
-		checks.Go(func() { logCheckError(appRequest("GET", "/"), newErr("timeout", 0, "late")) })
-		checks.Go(func() { checksFailingSince.Store(nil) })
+		checks.Go(func() { noteFailedCheck() })
+		checks.Go(noteAnsweredCheck)
 	}
 	checks.Wait()
 }

@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -20,6 +21,29 @@ var (
 	httpClient          atomic.Pointer[http.Client]
 	defaultTransport, _ = http.DefaultTransport.(*http.Transport)
 )
+
+var outage struct {
+	sync.Mutex
+	since, lastFailure time.Time
+	answered           bool
+}
+
+func noteFailedCheck() bool {
+	outage.Lock()
+	defer outage.Unlock()
+	now := time.Now()
+	if outage.since.IsZero() || outage.answered && now.Sub(outage.lastFailure) > maxCheckOutage {
+		outage.since = now
+	}
+	outage.lastFailure, outage.answered = now, false
+	return now.Sub(outage.since) > maxCheckOutage
+}
+
+func noteAnsweredCheck() {
+	outage.Lock()
+	defer outage.Unlock()
+	outage.answered = true
+}
 
 func init() {
 	httpClient.Store(&http.Client{
@@ -342,7 +366,7 @@ func validateToken(tok string, r *http.Request, dev *devSignIn) (*validated, err
 	if err := getWithSession(r, validatePath, q, tok, nil, out); err != nil {
 		return nil, err
 	}
-	checksFailingSince.Store(nil)
+	noteAnsweredCheck()
 	withEmptyTeams(&out.Session)
 	return out, nil
 }
@@ -463,7 +487,7 @@ func validateMCP(r *http.Request) (*mcpSession, error) {
 	if err := handleResponse(st, b, out); err != nil {
 		return nil, err
 	}
-	checksFailingSince.Store(nil)
+	noteAnsweredCheck()
 	withEmptyTeams(&out.Session)
 	return out, nil
 }
