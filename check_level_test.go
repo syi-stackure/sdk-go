@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -37,11 +38,23 @@ func logSteps(t *testing.T) *bytes.Buffer {
 func TestFailedCallIsAnErrorOnlyWhenItIsRefusedOrLasts(t *testing.T) {
 	lines := logSteps(t)
 	next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
+	var does atomic.Int64
+	answer = func(w http.ResponseWriter, r *http.Request) {
+		switch status := int(does.Load()); status {
+		case neverAnswered:
+			<-r.Context().Done()
+		case hungUp:
+			panic(http.ErrAbortHandler)
+		default:
+			w.WriteHeader(max(status, 200))
+			_, _ = io.WriteString(w, authenticated+"}")
+		}
+	}
 	checks := []levelStep{
 		{"refused app", 0, 403, "ERROR"},
 		{"unknown app", 0, 400, "ERROR"},
 		{"over the rate limit", 0, 429, "ERROR"},
-		{"first 5xx, a refusal long before", 61, 500, "INFO"},
+		{"first 5xx, a refusal long before", 601, 500, "INFO"},
 		{"answered in an outage", 30, 200, ""},
 		{"5xx for under a minute", 20, 500, "INFO"},
 		{"5xx for over a minute, others answered", 15, 500, "ERROR"},
@@ -49,16 +62,28 @@ func TestFailedCallIsAnErrorOnlyWhenItIsRefusedOrLasts(t *testing.T) {
 		{"refused in an outage", 0, 403, "ERROR"},
 		{"5xx after a refusal", 0, 500, "ERROR"},
 		{"answered", 0, 200, ""},
-		{"5xx a minute after the last, answered between", 61, 500, "INFO"},
+		{"5xx ten minutes after the last, answered between", 601, 500, "INFO"},
 		{"visitor without a session", 0, noSession, ""},
-		{"5xx a minute after the last, none answered", 61, 500, "ERROR"},
+		{"5xx ten minutes after the last, none answered", 601, 500, "ERROR"},
 		{"answered again", 0, 200, ""},
-		{"timeout", 61, neverAnswered, "INFO"},
+		{"first of one every 90 seconds", 601, 500, "INFO"},
+		{"answered after the first", 0, 200, ""},
+		{"second of one every 90 seconds", 90, 500, "ERROR"},
+		{"answered after the second", 0, 200, ""},
+		{"third of one every 90 seconds", 90, 500, "ERROR"},
+		{"answered after the third", 0, 200, ""},
+		{"first of one an hour", 3600, 500, "INFO"},
+		{"answered in the first hour", 0, 200, ""},
+		{"second of one an hour", 3600, 500, "INFO"},
+		{"answered in the second hour", 0, 200, ""},
+		{"third of one an hour", 3600, 500, "INFO"},
+		{"answered in the third hour", 0, 200, ""},
+		{"timeout", 601, neverAnswered, "INFO"},
 		{"network failure", 0, hungUp, "INFO"},
 		{"answered at last", 0, 200, ""},
 	}
 	signOuts := []levelStep{
-		{"first 5xx", 61, 500, "INFO"},
+		{"first 5xx", 601, 500, "INFO"},
 		{"refused", 0, 403, "ERROR"},
 		{"signed out", 0, 200, ""},
 		{"5xx for over a minute, a sign-out between", 61, 500, "ERROR"},
@@ -75,17 +100,7 @@ func TestFailedCallIsAnErrorOnlyWhenItIsRefusedOrLasts(t *testing.T) {
 			if !outage.since.IsZero() {
 				outage.since, outage.lastFailure = outage.since.Add(-step.seconds*time.Second), outage.lastFailure.Add(-step.seconds*time.Second)
 			}
-			answer = func(w http.ResponseWriter, r *http.Request) {
-				switch step.does {
-				case neverAnswered:
-					<-r.Context().Done()
-				case hungUp:
-					panic(http.ErrAbortHandler)
-				default:
-					w.WriteHeader(step.does)
-					_, _ = io.WriteString(w, authenticated+"}")
-				}
-			}
+			does.Store(int64(step.does))
 			method, cookie := "GET", "__Host-"+sessionCookie+"="+testToken
 			if kind.name == "logout" {
 				method = "POST"

@@ -32,7 +32,7 @@ func noteFailedCheck() bool {
 	outage.Lock()
 	defer outage.Unlock()
 	now := time.Now()
-	if outage.since.IsZero() || outage.answered && now.Sub(outage.lastFailure) > maxCheckOutage {
+	if outage.since.IsZero() || outage.answered && now.Sub(outage.lastFailure) > maxOutageGap {
 		outage.since = now
 	}
 	outage.lastFailure, outage.answered = now, false

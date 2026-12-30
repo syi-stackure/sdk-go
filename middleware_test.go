@@ -1,6 +1,8 @@
 package stackure
 
 import (
+	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -23,6 +25,7 @@ func TestMain(m *testing.M) {
 		_, _ = w.Write([]byte(validateBody))
 	}))
 	api.EnableHTTP2 = true
+	api.Config.ErrorLog = log.New(io.Discard, "", 0)
 	api.StartTLS()
 	http.DefaultTransport.(*http.Transport).TLSClientConfig = api.Client().Transport.(*http.Transport).TLSClientConfig
 	os.Setenv("STACKURE_BASE_URL", api.URL)

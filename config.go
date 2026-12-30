@@ -30,6 +30,7 @@ const (
 	maxEvents           = 100
 	maxKnockAge         = 5 * time.Minute
 	maxCheckOutage      = time.Minute
+	maxOutageGap        = 10 * time.Minute
 
 	magicLinkPath      = "/api/public/auth/magic-link/send"
 	validatePath       = "/api/public/auth/session/validate"
